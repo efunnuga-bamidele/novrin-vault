@@ -46,7 +46,7 @@ All numbers are unsigned and big-endian. Ids are 16 random bytes. All random byt
 | 0 | 8 | `NOVRINVM` |
 | 8 | 4 | format version, 1 |
 | 12 | 16 | vault id |
-| 28 | 8 | revision: 1 for the first save, then one more each time |
+| 28 | 8 | revision: 1 for the first save, then one more each time; never 0 |
 | 36 | 1 | number of slots, 1 or 2 |
 | 37 | 97 each | slots |
 | | 12 | nonce of the index |
@@ -71,7 +71,7 @@ A slot holds the vault key, encrypted for one way of opening. The password slot 
 - *Index key* = HKDF-SHA256(vault key, no salt, info `novrin-vault 1 index`), 32 bytes.
 - Index: AES-GCM under the index key, AAD = all bytes of the file before the encrypted index (from the magic to the length *n*). So slots, revision and index belong together: an old password slot cannot be put on a new index.
 - The plain index is packed (2.3) to a multiple of 16,384 bytes.
-- The SHA-256 at the end protects nothing. It tells a damaged file from a wrong password.
+- The SHA-256 at the end protects nothing. It tells a file damaged by accident from a wrong password. After a change by somebody who also mends the checksum, the password seems wrong or the index is refused.
 
 ### 2.2 Object file
 
@@ -89,7 +89,7 @@ Every object has a random 32-byte key of its own, which is used for this one enc
 
 ### 2.3 Packing
 
-8 bytes with the length of the content, the content, then zeros up to the next multiple. A reader checks that the length fits, that there is less than one whole multiple of zeros, and that they are zeros.
+8 bytes with the length of the content, the content, then zeros until the size is a multiple; none if it is one already. A reader checks that the length fits, that there is less than one whole multiple of zeros, and that they are zeros.
 
 ### 2.4 Index
 
@@ -108,7 +108,7 @@ UTF-8 JSON. Days are `YYYY-MM-DD`, times are whole seconds since 1970, ids 32 sm
   "settings": { "lockAfter": minutes, "clearAfter": seconds, "reminds": bool, "remindDays": days, "lastCopy"?: time } }
 ```
 
-`kind` is one of `id`, `passport`, `contract`, `certificate`, `insurance`, `codes`, `note`, `document`. `content` and `words` point to objects: `id` is the object id, `key` its key, `size` the length of its content in bytes. `words` is the text found in a file, for the search. `isRead` says that the app has looked for text.
+`kind` is one of `id`, `passport`, `contract`, `certificate`, `insurance`, `codes`, `note`, `document`. `content` and `words` point to objects: `id` is the object id, `key` its key, `size` the length of its content in bytes. `words` is the text found in a file, for the search, in UTF-8. All ids of items, fields, codes and files differ from each other, and no two entries name the same object. `isRead` says that the app has looked for text.
 
 ### 2.5 Safe copy
 
@@ -124,7 +124,7 @@ One file, `.novrinvault`. Everything in it is encrypted already, so it is as saf
 | each: 16, 8, … | object id, length of the object file, the object file byte for byte |
 | 32 | SHA-256 of everything before |
 
-The objects are exactly those that the index names, each once, sorted by id. A reader checks this.
+The objects are exactly those that the index names, each once, sorted by the bytes of the id. A reader checks this.
 
 ### 2.6 Versions
 
@@ -134,7 +134,7 @@ Every version of the main file and the safe copy starts with its magic and versi
 
 - **Password**: at least 10 characters, and not a well-known or very uniform one. The app can suggest a random one that can be spoken: five groups of five letters, 80 random bits.
 - **Rounds**: 2,000,000 of PBKDF2-HMAC-SHA512 for a new slot, about 0.8 s on an M1 Max. The number is stored, so later versions can use more. Apple offers no memory-hard function (Argon2, scrypt), so a good password matters more here. An upper limit stops a strange file from keeping the Mac busy for hours.
-- **Recovery code**: 160 random bits as 32 letters from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 5 bits each, then 4 letters that find typing mistakes: the first 20 bits of the SHA-256 of the 32 letters. Shown in nine groups of four. Reading takes small letters, spaces and dashes, `O` as `0`, `I` and `L` as `1`. It is shown once and never stored; a new sheet replaces the old one.
+- **Recovery code**: 160 random bits as 32 letters from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 5 bits each, then 4 letters that find typing mistakes: the first 20 bits of the SHA-256 of the 32 letters (as ASCII capitals), in the same alphabet, highest bits first. Shown in nine groups of four. Reading takes small letters and ignores all white space and dashes; it reads `O` as `0`, `I` and `L` as `1`. It is shown once and never stored; a new sheet replaces the old one.
 - **Changing the password** writes a new password slot with a new salt. The vault key, and so the recovery sheet, stay. If somebody may know the old password, "Also make a new key" makes a new vault key: then the recovery sheet and Touch ID end and must be made again. Whoever already had the files *and* the old password can still read what was in them then.
 - **Touch ID** (off at first): the vault key, encrypted with HPKE (RFC 9180; P-256, HKDF-SHA256, AES-256-GCM; info `novrin-vault 1 touch`, AAD = vault id) for a key that lives in the Secure Enclave of this Mac. It can be used only with a finger that was registered when it was switched on. `touch.json` holds the wrapped key; it is useless on another Mac and never part of a safe copy. No Keychain is used.
 - Making a new recovery sheet, changing the password and switching on Touch ID ask for the password again.
@@ -189,11 +189,11 @@ A new vault, and one brought back, is built in a folder of its own, opened and c
 
 ## 6. Limits
 
-One file up to 200 MB, 20,000 items, 128 MB of index. Pictures up to 200 megapixels. The search reads up to 60 pages of pictures and 2,000,000 letters in one file.
+One file up to 200 MB (200,000,000 bytes), 20,000 items, 128 MB of index. Pictures up to 200 megapixels. The search reads up to 60 pages of pictures and 2,000,000 letters in one file.
 
 ## 7. How it is tested
 
-Known vectors for the building blocks. Every byte of each kind of file changed, with and without a right checksum. Parts swapped and put back old. A stop at every single step of writing, and a real program killed at random. All files the app writes, temporary folders and preferences searched for the contents. A second reader in Python, `tools/read-vault.py`, written from section 2 and 3 alone.
+Known vectors for the building blocks. Every byte of each kind of file changed, with and without a right checksum. Parts swapped and put back old. A stop at every single step of writing, and a real program killed at random. All files the app writes, temporary folders and preferences searched for the contents. A second reader in Python, `tools/read-vault.py`, written from this description alone, by somebody who had not seen the app's code.
 
 ## 8. Later
 

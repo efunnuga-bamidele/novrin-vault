@@ -299,8 +299,7 @@ public final class Vault: @unchecked Sendable {
             let m = try MainFile.make(c, id: id, revision: 1, slots: [slot], vaultKey: key)
             // The password itself has to open it, not only the key
             _ = try m.vaultKey(.password(password))
-            try build(replacing: replacing) { _ in m }
-            (opened, known, fresh) = (Open(main: m, key: key), SHA256.hash(data: m.bytes), [])
+            try build(replacing: replacing) { _ in m } then: { (opened, known, fresh) = (Open(main: m, key: key), SHA256.hash(data: m.bytes), []) }
             return Opened(contents: c, notes: [])
         }
     }
@@ -323,21 +322,24 @@ public final class Vault: @unchecked Sendable {
             return d
         }, key: o.key, stop: stop, progress: progress)
     }
-    /// Slow. The vault that was there is set aside whole.
-    public func restore(from url: URL, _ secret: Secret) throws -> Opened {
-        try turn.withLock {
-            var result: (MainFile, Contents, SymmetricKey)!
-            try build(replacing: true) { new in
-                result = try SafeCopy.read(url, secret) { o, d in try disk.write(d, to: new.appendingPathComponent("objects/\(o.id).nvo")) }
-                return result.0
+    /// Slow, and it holds nothing up meanwhile. The vault that was there is set aside whole.
+    public func restore(from url: URL, _ secret: Secret, stop: @Sendable () -> Bool = { false }) throws -> Opened {
+        var result: (MainFile, Contents, SymmetricKey)!
+        try build(replacing: true) { new in
+            result = try SafeCopy.read(url, secret) { o, d in
+                if stop() { throw Trouble.stopped }
+                try disk.write(d, to: new.appendingPathComponent("objects/\(o.id).nvo"))
             }
+            if stop() { throw Trouble.stopped }
+            return result.0
+        } then: {
             (opened, known, fresh) = (Open(main: result.0, key: result.2), SHA256.hash(data: result.0.bytes), [])
-            return Opened(contents: result.1, notes: [])
         }
+        return Opened(contents: result.1, notes: [])
     }
 
     /// In a folder of its own, which takes the place of `Vault` in one step when it is complete.
-    private func build(replacing: Bool, _ fill: (URL) throws -> MainFile) throws {
+    private func build(replacing: Bool, _ fill: (URL) throws -> MainFile, then: () -> Void) throws {
         guard replacing || look() == .fresh else { throw Trouble.exists }
         let new = free("Vault new", "", in: home), mark = new.appendingPathComponent("unfinished")
         do {
@@ -351,10 +353,13 @@ public final class Vault: @unchecked Sendable {
             try? disk.removeFolder(new)
             throw error
         }
-        guard FileManager.default.fileExists(atPath: folder.path) else { return try disk.move(new, to: folder) }
-        try disk.swap(new, folder)
-        // Now the old one has the other name. If this fails, the next start does it
-        try? disk.move(new, to: free("Vault before", "", in: home))
+        try turn.withLock {
+            guard FileManager.default.fileExists(atPath: folder.path) else { try disk.move(new, to: folder); return then() }
+            try disk.swap(new, folder)
+            then()
+            // Now the old one has the other name. If this fails, the next start does it
+            try? disk.move(new, to: free("Vault before", "", in: home))
+        }
     }
     /// What a stop left behind while a vault was being built.
     private func tidyFolders() throws {

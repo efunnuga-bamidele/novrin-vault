@@ -489,3 +489,45 @@ import Testing
         #expect(rounds > 20)
     }
 }
+
+/// `tools/read-vault.py` was written from the design alone and uses nothing of Apple's.
+@Suite struct SecondReaderTests {
+    private struct Found: Decodable { let revision: Int, vault: String, index: Contents, objects: [String: String] }
+    private func read(_ u: URL, _ secret: String, recovery: Bool = false) throws -> (Int32, Data) {
+        let tool = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../tools/read-vault.py").standardizedFileURL
+        let run = Process(), out = Pipe(), into = Pipe()
+        run.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        run.arguments = ["-I", tool.path, "--pure", u.path] + (recovery ? ["--recovery"] : [])
+        (run.standardOutput, run.standardInput, run.standardError) = (out, into, FileHandle.nullDevice)
+        try run.run()
+        try into.fileHandleForWriting.write(contentsOf: Data((secret + "\n").utf8))
+        try into.fileHandleForWriting.close()
+        let d = out.fileHandleForReading.readDataToEndOfFile()
+        run.waitUntilExit()
+        return (run.terminationStatus, d)
+    }
+    @Test func bothReadTheSame() throws {
+        let p = Place(), v = p.vault(), copy = p.url.appendingPathComponent("copy.novrinvault"), secret = "Käse und Brot 1234"
+        var c = try v.create(password: secret).contents
+        var i = try v.item("Reisepass „Ünïcode“ 🛂", ["one", "two"])
+        i.expires = Day(2031, 2, 28); i.labels = ["a/b"]; i.codes = [Code("q-1", used: Day(2026, 1, 2))]; i.fields = Item(.passport, now: clock).fields; i.notes = "line\nline"; i.deleted = 5
+        i.files[0].words = try v.put(Data("wörds".utf8))
+        c.items = [i, Item(.note, title: "x", now: clock)]
+        c.settings.lastCopy = 7
+        _ = try v.save(c)
+        let (code, _) = try v.newRecovery(c)
+        try v.writeCopy(to: copy)
+        var sums: [String: String] = [:]
+        for o in c.objects { sums[o.id] = Data(SHA256.hash(data: try v.get(o))).hex }
+        for (u, s, r) in [(v.folder, secret, false), (copy, secret, false), (copy, code.text, true)] {
+            let (status, d) = try read(u, s, recovery: r)
+            #expect(status == 0)
+            let f = try JSONDecoder().decode(Found.self, from: d)
+            #expect(f.revision == 3 && f.index == c && f.objects == sums)
+        }
+        let (status, d) = try read(copy, "Käse und Brot 1235")
+        #expect(status == 3 && d.isEmpty)
+        try flip(try Data(contentsOf: copy), 400).write(to: copy)
+        #expect(try read(copy, secret).0 == 2)
+    }
+}

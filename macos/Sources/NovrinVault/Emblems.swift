@@ -5,7 +5,7 @@ import VaultCore
 extension Emblem {
     /// The app itself: the door of a vault with its bolts and a keyhole, clear at 16 pixels too.
     static let app = Emblem(light: 0xBFE6FF, middle: 0x2A6FD0, dark: 0x122E7C, body: square, marks: [
-        .init("M120 58a62 62 0 1 0 .1 0Z", stroke: 15), .init("M120 90a20 20 0 1 0 .1 0ZM111 122h18l8 32h-34Z"),
+        .init("M120 58a62 62 0 1 0 .1 0Z", stroke: 15), .init("M120 90a20 20 0 0 1 10 37.3l7 26.7h-34l7-26.7a20 20 0 0 1 10-37.3Z"),
         .init("M48 92v56M192 92v56", stroke: 11, opacity: 0.75),
     ])
     static let everything = Emblem(light: 0xBFE6FF, middle: 0x2A7FDC, dark: 0x123C8F, body: folded, marks: [.init("M74 92h50M74 122h92M74 152h92", stroke: 13)])

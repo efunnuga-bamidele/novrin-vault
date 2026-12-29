@@ -14,7 +14,14 @@ private let right = "a lamp in the harbour 9", other = "quiet otters read maps 4
     func model(_ name: String = "home") -> VaultModel { VaultModel(vault: Vault(home: url.appendingPathComponent(name), rounds: 10_000, now: world.now), world: world) }
     func opened() async -> VaultModel { let m = model(); await m.create(right); m.offersSheet = false; return m }
     /// What somebody else would find who opens the folder.
-    func disk(_ password: String = right) throws -> Contents { let v = Vault(home: url.appendingPathComponent("home"), rounds: 10_000); defer { v.lock() }; return try v.open(.password(password)).contents }
+    func disk(_ password: String = right) throws -> Contents {
+        // On a copy, since opening also tidies the folder while the app may be saving
+        let from = url.appendingPathComponent("home/Vault"), v = Vault(home: url.appendingPathComponent("reader-\(UUID().uuidString)"), rounds: 10_000)
+        defer { v.lock() }
+        try FileManager.default.createDirectory(at: v.folder, withIntermediateDirectories: true)
+        for n in ["main.nvault", "second.nvault"] { try FileManager.default.copyItem(at: from.appendingPathComponent(n), to: v.folder.appendingPathComponent(n)) }
+        return try v.open(.password(password)).contents
+    }
     func file(_ name: String, _ d: Data) -> URL { let u = url.appendingPathComponent(name); try! d.write(to: u); return u }
     func freeze(_ m: VaultModel, _ on: Bool) { try! FileManager.default.setAttributes([.posixPermissions: on ? 0o500 : 0o700], ofItemAtPath: m.vault.folder.path) }
     func end() { board.releaseGlobally(); try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.appendingPathComponent("home/Vault").path); try? FileManager.default.removeItem(at: url) }

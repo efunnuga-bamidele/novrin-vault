@@ -322,7 +322,8 @@ final class Flag: @unchecked Sendable {
         guard !mine.isOn else { return }
         if target == nil { section = .all; (query, kind, label) = ("", nil, nil); chosen = last }
         if isSafe { messages.append(Message(text: good.count == 1 ? "“\(good[0].lastPathComponent)” is in the vault. The original still lies unprotected where it was. Novrin Vault never deletes it." : "\(good.count) files are in the vault. The originals still lie unprotected where they were. Novrin Vault never deletes them.", show: good)) }
-        await readNew()
+        // Looking for text can take long
+        Task { await readNew() }
     }
     func read(_ o: Object) async throws -> Data { let v = vault; return try await apart { try v.get(o) } }
     /// A copy that is no longer protected. The user has agreed to that.

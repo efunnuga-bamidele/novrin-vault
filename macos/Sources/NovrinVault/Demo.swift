@@ -129,8 +129,4 @@ struct PretendFingers: Fingers {
         return true
     }
 }
-enum SelfTest {
-    static let folder: URL? = nil
-    @MainActor static func runIfAsked(_ app: AppDelegate) -> Bool { false }
-}
 #endif

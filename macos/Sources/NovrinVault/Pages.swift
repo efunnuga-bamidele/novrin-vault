@@ -139,7 +139,7 @@ struct OfferSheetPage: View {
         Scroll(title: "Your vault is ready", note: "One more thing before you fill it.") {
             Pane(title: "The recovery sheet") {
                 Text("If you forget the password, a sheet of paper with a code is the only other way in. Print it, or write the code down, and keep it in a safe place.").font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) { Button("Make the Sheet") { Task { await model.makeSheet() } }.buttonStyle(MainButton()); Button("Later") { model.offersSheet = false }.modifier(PaneButton()) }
+                HStack(spacing: 8) { Button("Make the Sheet") { model.makeSheet() }.buttonStyle(MainButton()); Button("Later") { model.offersSheet = false }.modifier(PaneButton()) }
                 if let b = model.busy { Busy(text: b) }
             }.frame(maxWidth: 560)
         }

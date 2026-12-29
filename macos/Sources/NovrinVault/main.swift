@@ -20,12 +20,14 @@ final class ActionItem: NSMenuItem {
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static let call = Notification.Name("org.novrin.vault.show")
     let model: VaultModel, files: Files
-    private var appearance: NSKeyValueObservation?, keys: Any?
+    private var appearance: NSKeyValueObservation?, keys: Any?, menuOnScreen: NSMenu?
     private(set) lazy var window: NSWindow = {
         let w = AppWindow.make(title: "Novrin Vault", minimum: NSSize(width: 980, height: 640), content: RootView(model: model, files: files))
         // No picture of the window is kept by the Mac, and it is left out of screen sharing where macOS follows this
         w.isRestorable = false
         w.sharingType = .none
+        // In the Dock it is a picture of the app, not of the papers
+        w.miniwindowImage = NSApp.applicationIconImage
         files.window = w
         w.delegate = self
         return w
@@ -38,15 +40,15 @@ final class ActionItem: NSMenuItem {
         if let own = Demo.folder { (folder, world) = (own, Demo.world); Clip.shared = Clip(Demo.board); Demo.fill(own) } else if ProcessInfo.processInfo.environment["NOVRIN_DATA"]?.isEmpty != false { print("A debug build needs NOVRIN_DATA, NOVRIN_DEMO, NOVRIN_SNAPSHOT or NOVRIN_SELFTEST."); exit(2) }
         #endif
         let vault = Vault(home: folder.url, rounds: world.rounds, now: world.now)
-        var problem: String?
+        var problem: Trouble?
         do {
             if try !vault.claim() {
                 DistributedNotificationCenter.default().postNotificationName(Self.call, object: folder.url.path, userInfo: nil, deliverImmediately: true)
                 exit(0)
             }
-        } catch { problem = "The folder of the app cannot be used. \(error.localizedDescription)" }
+        } catch { problem = error as? Trouble ?? .unreadable("The folder of the app cannot be used. \(error.localizedDescription)") }
         model = VaultModel(vault: vault, world: world)
-        if let problem { model.messages.append(.init(text: problem)) }
+        if let problem { model.refuse(problem) }
         files = Files(model)
         super.init()
     }
@@ -60,6 +62,7 @@ final class ActionItem: NSMenuItem {
         model.onLock = { [weak self] in
             guard let self else { return }
             self.files.close()
+            self.menuOnScreen?.cancelTrackingWithoutAnimation()
             // What was typed is also in the memory for undo
             self.window.makeFirstResponder(nil)
             self.window.undoManager?.removeAllActions()
@@ -75,7 +78,11 @@ final class ActionItem: NSMenuItem {
     /// Everything that locks the vault.
     private func watch() {
         let m = model
-        let lock: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { m.lock() } }
+        let lock: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { m.lock(); Clip.shared.clear() } }
+        // Menus and help tags are windows of their own
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: nil) { n in let w = n.object as? NSWindow; MainActor.assumeIsolated { w?.sharingType = .none } }
+        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] n in nonisolated(unsafe) let x = n.object as? NSMenu; MainActor.assumeIsolated { self?.menuOnScreen = x } }
+        NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] _ in MainActor.assumeIsolated { self?.menuOnScreen = nil } }
         let own = NSWorkspace.shared.notificationCenter
         for n in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] { own.addObserver(forName: n, object: nil, queue: .main, using: lock) }
         for n in ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"] { DistributedNotificationCenter.default().addObserver(forName: .init(n), object: nil, queue: .main, using: lock) }
@@ -105,6 +112,8 @@ final class ActionItem: NSMenuItem {
     func applicationWillTerminate(_ notification: Notification) {
         Clip.shared.clear()
         model.lock()
+        // An export stops or ends, and takes its half file with it
+        _ = model.leaving.wait(timeout: .now() + 20)
         #if DEBUG
         Demo.cleanUp()
         #endif

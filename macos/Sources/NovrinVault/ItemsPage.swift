@@ -178,20 +178,15 @@ private struct CodesPane: View {
 }
 private struct EditView: View {
     let model: VaultModel, item: Item, files: Files
-    @State private var newLabel = ""
-    @State private var newCodes = ""
     @Environment(\.skin) private var skin
     private func change(_ body: (inout Item) -> Void) { model.change(item.id, body) }
     private func field(_ id: ID, _ body: (inout Field) -> Void) { change { i in if let n = i.fields.firstIndex(where: { $0.id == id }) { body(&i.fields[n]) } } }
-    private func addLabel() { let l = newLabel; change { $0.add(label: l) }; newLabel = "" }
-    private func addCodes() { let c = Code.read(newCodes); change { $0.codes += c }; newCodes = "" }
-    private func finish() { if !Code.read(newCodes).isEmpty { addCodes() }; if !newLabel.isEmpty { addLabel() }; model.stopEditing() }
     var body: some View {
         SteadyScroll(side: 0) { _ in
             VStack(spacing: 12) {
                 Pane {
                     HStack(spacing: 8) {
-                        Button("Done", action: finish).buttonStyle(MainButton())
+                        Button("Done", action: model.stopEditing).buttonStyle(MainButton())
                         Button("Take Changes Back") { model.takeBack() }.modifier(PaneButton())
                         Spacer()
                         Choice("Kind", Kind.allCases.map { ($0, $0.title) }, item.kind) { k in change { i in
@@ -225,8 +220,8 @@ private struct EditView: View {
                             }
                         }
                         Note("Paste or type new codes, one in each line.")
-                        Area("New codes", newCodes) { newCodes = $0 }.frame(height: 84).modifier(FieldBox())
-                        Button("Add Codes", action: addCodes).modifier(PaneButton()).disabled(Code.read(newCodes).isEmpty)
+                        Area("New codes", model.newCodes) { model.newCodes = $0 }.frame(height: 84).modifier(FieldBox())
+                        Button("Add Codes", action: model.addDrafts).modifier(PaneButton()).disabled(Code.read(model.newCodes).isEmpty)
                     }
                 }
                 Pane(title: "Files") {
@@ -236,7 +231,7 @@ private struct EditView: View {
                 }
                 Pane(title: "Labels") {
                     ForEach(item.labels, id: \.self) { l in HStack { Pill(text: l); Spacer(); IconButton("Remove label \(l)", "minus.circle") { change { $0.labels.removeAll { $0 == l } } } } }
-                    HStack(spacing: 8) { Line("New label", newLabel, enter: addLabel) { newLabel = $0 }.modifier(FieldBox()); Button("Add Label", action: addLabel).modifier(PaneButton()).disabled(newLabel.isEmpty) }
+                    HStack(spacing: 8) { Line("New label", model.newLabel, enter: model.addDrafts) { model.newLabel = $0 }.modifier(FieldBox()); Button("Add Label", action: model.addDrafts).modifier(PaneButton()).disabled(model.newLabel.isEmpty) }
                 }
                 Pane(title: "Notes") { Area("Notes", item.notes) { t in change { $0.notes = t } }.frame(height: 130).modifier(FieldBox()) }
             }

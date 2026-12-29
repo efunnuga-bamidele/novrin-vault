@@ -184,16 +184,16 @@ import VaultCore
         say("it can be printed", app.files.printing(code).printInfo.paperSize.width > 500)
         await press("I have the code on paper", w)
         await press("Done", w)
+        await expect("and works from then on", { m.question == nil && m.hasSheet })
 
         // Codes, typed
         await key(45)
         await choose("Recovery Codes", w)
         await type("Harbour Bank Zq", into: "Title", w)
         await type("7hq2-kd93-zulu\nm4tt-yank\n9w1c", into: "New codes", w)
-        await press("Add Codes", w)
-        await press("Done", w)
+        await key(14)
         let bank = m.chosen
-        await expect("three codes, on the disk", { disk(app)?.items.first?.codes.map(\.text) == ["7hq2-kd93-zulu", "m4tt-yank", "9w1c"] })
+        await expect("⌘E takes the codes that were just typed; three, on the disk", { disk(app)?.items.first?.codes.map(\.text) == ["7hq2-kd93-zulu", "m4tt-yank", "9w1c"] })
         await expect("they are covered", { shows("Code 1, covered", w) && !shows("kd93", w) })
         await press("Code 1, covered", w)
         await expect("a click shows one", { shows("7hq2-kd93-zulu", w) && !shows("m4tt", w) })

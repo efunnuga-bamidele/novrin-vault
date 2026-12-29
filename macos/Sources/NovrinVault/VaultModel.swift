@@ -20,7 +20,12 @@ final class Flag: @unchecked Sendable {
     /// Something at the top until it is dismissed. `show` are originals that still lie outside.
     struct Message: Identifiable { let id = UUID(); let text: String; var show: [URL] = [] }
     enum Question: Identifiable, Equatable {
-        case export(item: ID, file: ID), forever([ID]), password(Why), recovery(RecoveryCode), restore(URL), older(String), startAnew
+        case export(item: ID, file: ID), forever([ID]), password(Why), recovery(RecoveryCode), restore(URL), older(Old), startAnew
+        /// What fits only the older of the two main files.
+        enum Old: Equatable {
+            case password(String), recovery(RecoveryCode)
+            var secret: Secret { switch self { case .password(let p): .password(p); case .recovery(let c): .recovery(c) } }
+        }
         enum Why: Equatable { case sheet, touch, change }
         var id: String { switch self { case .export(_, let f): "x" + f; case .forever: "forever"; case .password(let w): "p\(w)"; case .recovery: "r"; case .restore: "back"; case .older: "older"; case .startAnew: "anew" } }
     }
@@ -35,8 +40,8 @@ final class Flag: @unchecked Sendable {
     /// Right after making a vault.
     var offersSheet = false
 
-    var section = Section.all { didSet { if section != oldValue { (viewing, editing) = (nil, nil) } } }
-    var chosen: ID? { didSet { if chosen != oldValue { (viewing, editing) = (nil, nil) } } }
+    var section = Section.all { didSet { if section != oldValue { takeDrafts(); (viewing, editing) = (nil, nil) } } }
+    var chosen: ID? { didSet { if chosen != oldValue { takeDrafts(); (viewing, editing) = (nil, nil) } } }
     /// The file that is shown large.
     var viewing: ID?
     /// The item as it was before editing.
@@ -58,6 +63,11 @@ final class Flag: @unchecked Sendable {
     /// Files being put in.
     private(set) var arriving = 0
     var isLight = false
+    /// Counts up whenever something locks, so that half-typed secrets go too.
+    private(set) var locks = 0
+    /// Typed in an open form, but not yet part of the item.
+    var newCodes = ""
+    var newLabel = ""
 
     @ObservationIgnored private var session = Flag()
     @ObservationIgnored private var changes = 0
@@ -70,6 +80,11 @@ final class Flag: @unchecked Sendable {
     @ObservationIgnored private var hays: [ID: String] = [:]
     private(set) var wordsRead = 0
     @ObservationIgnored private var lastKey = ContinuousClock.now
+    /// Without the lock of the folder, two apps could write into each other's vault.
+    @ObservationIgnored private var blocked: Trouble?
+    @ObservationIgnored private var lastTry = ContinuousClock.now
+    /// Exports that are being written. Quitting waits for them, so that no half one stays behind.
+    @ObservationIgnored let leaving = DispatchGroup()
     @ObservationIgnored private var planned: [Day]?
     @ObservationIgnored private var isReading = false
     /// Closes panels of macOS that would stay over a locked vault.
@@ -83,13 +98,18 @@ final class Flag: @unchecked Sendable {
     var settings: Settings { contents.settings }
 
     private func look() {
+        if let b = blocked { phase = .trouble(b); return }
         switch vault.look() {
         case .fresh: phase = .fresh
         case .locked(let r, let t): phase = .locked(hasRecovery: r, hasTouch: t)
         case .trouble(let t): phase = .trouble(t)
         }
     }
-    func lookAgain() { if !isOpen, busy == nil { look() } }
+    func refuse(_ why: Trouble) { blocked = why; look() }
+    func lookAgain() {
+        if blocked != nil, (try? vault.claim()) == true { blocked = nil }
+        if !isOpen, busy == nil { look() }
+    }
 
     // MARK: Opening and locking
 
@@ -97,6 +117,7 @@ final class Flag: @unchecked Sendable {
     /// `inLine`: in turn with saving, so that an older state never comes after a newer one.
     private func slowly<T: Sendable>(_ what: String, inLine: Bool = false, _ body: @escaping @Sendable (Vault) throws -> T) async -> Result<T, any Error>? {
         guard busy == nil else { return nil }
+        if let b = blocked { return .failure(b) }
         let mine = session, v = vault
         (busy, openProblem) = (what, nil)
         let r: Result<T, any Error>
@@ -107,12 +128,15 @@ final class Flag: @unchecked Sendable {
         return mine.isOn ? nil : r
     }
     func create(_ password: String, replacing: Bool = false) async {
-        guard Password.problem(password) == nil else { return }
+        guard Password.problem(password) == nil, keepsUnsaved() else { return }
         take(await slowly("Making the vault…") { try $0.create(password: password, replacing: replacing) }, then: { self.offersSheet = true })
     }
     func open(_ s: Secret, evenOlder: Bool = false) async {
         let r = await slowly("Opening…") { try $0.open(s, evenOlder: evenOlder) }
-        if case .failure(let e) = r, e as? Trouble == .onlyOlder, case .password(let p) = s { question = .older(p); return }
+        if case .failure(let e) = r, e as? Trouble == .onlyOlder {
+            switch s { case .password(let p): question = .older(.password(p)); case .recovery(let c): question = .older(.recovery(c)); case .key: break }
+            return
+        }
         if case .recovery = s { take(r, then: { self.needsPassword = true }) } else { take(r) }
     }
     func openWithTouch() async {
@@ -148,15 +172,23 @@ final class Flag: @unchecked Sendable {
         }
     }
     func lock() {
+        locks += 1
+        // It may hold a password that was typed
+        if !isOpen { question = nil }
         guard isOpen || busy != nil else { return }
-        if isOpen, !saveNow() { unsaved = try? vault.sealed(contents) }
+        var isLost = false
+        let sheet = if case .recovery = question { true } else { false }
+        if isOpen, !saveNow() { unsaved = try? vault.sealed(contents); isLost = unsaved == nil }
         session.set()
         session = Flag()
         waiting?.cancel()
         if arriving > 0 { messages = [Message(text: "The vault locked while files were being put in. Look whether all of them are there.")] } else { messages = [] }
         if progress != nil { messages.append(Message(text: "The vault locked before the safe copy or the check was finished.")) }
+        if sheet { messages.append(Message(text: "The vault locked before the new recovery sheet was finished. The code on it does not work. Throw that sheet away. An earlier sheet still works.")) }
+        if isLost { messages.append(Message(text: "Your last changes could not be saved, and could not be kept either. They are lost. The vault is as it was before them.")) }
         onLock()
         vault.lock()
+        (newCodes, newLabel) = ("", "")
         (contents, words, hays, chosen, viewing, editing, question, toast) = (Contents(), [:], [:], nil, nil, nil, nil, nil)
         (query, kind, label, needsPassword, offersSheet, arriving, progress, openProblem, isReading) = ("", nil, nil, false, false, 0, nil, nil, false)
         saveProblem = unsaved == nil ? nil : "Your last change is not saved yet. It is kept, encrypted, until you open the vault again. Do not quit before."
@@ -166,6 +198,7 @@ final class Flag: @unchecked Sendable {
     /// Every few seconds.
     func tick(_ now: ContinuousClock.Instant = .now) {
         if progress != nil || arriving > 0 { used() }
+        if !isOpen, unsaved != nil, busy == nil, lastTry.duration(to: now) >= .seconds(10) { lastTry = now; saveUnsaved() }
         if isOpen, lastKey.duration(to: now) >= .seconds(settings.lockAfter * 60) { lock() }
     }
     func clockChanged() { today = world.today }
@@ -178,6 +211,7 @@ final class Flag: @unchecked Sendable {
         var c = contents
         body(&c)
         guard c != contents else { return }
+        if c.items.count > Limits.items, c.items.count > contents.items.count { messages.append(Message(text: "The vault is full. It holds up to \(Limits.items) things.")); return }
         contents = c
         changes += 1
         soon()
@@ -201,10 +235,25 @@ final class Flag: @unchecked Sendable {
         return done(r, n)
     }
     @discardableResult func saveNow() -> Bool {
-        guard isOpen else { return unsaved == nil }
+        guard isOpen else { return saveUnsaved() }
+        takeDrafts()
         line.sync {}
         guard changes > saved else { return true }
         return done(Result { try vault.save(contents) }, changes)
+    }
+    /// The change that was kept when the vault locked. True when there is none any more.
+    @discardableResult private func saveUnsaved() -> Bool {
+        guard let u = unsaved else { return true }
+        guard (try? vault.save(sealed: u)) != nil else { return false }
+        (unsaved, saveProblem) = (nil, nil)
+        look()
+        return true
+    }
+    /// Before another vault takes the place of this one.
+    private func keepsUnsaved() -> Bool {
+        if isOpen || saveUnsaved() { return true }
+        openProblem = "Your last change is not saved yet, and would be lost. Open the vault first, or quit without it."
+        return false
     }
     private func done(_ r: Result<[Vault.Note], any Error>, _ n: Int) -> Bool {
         switch r {
@@ -261,11 +310,19 @@ final class Flag: @unchecked Sendable {
         chosen = i.id
         startEditing()
     }
-    func startEditing() { if let i = item(chosen), i.deleted == nil { viewing = nil; editing = i } }
-    func stopEditing() { editing = nil; Task { await save() } }
+    private func takeDrafts() {
+        guard let e = editing else { return }
+        let codes = Code.read(newCodes), l = newLabel
+        (newCodes, newLabel) = ("", "")
+        if !codes.isEmpty || !l.isEmpty { change(e.id) { $0.codes += codes; if !l.isEmpty { $0.add(label: l) } } }
+    }
+    func addDrafts() { takeDrafts() }
+    func startEditing() { (newCodes, newLabel) = ("", ""); if let i = item(chosen), i.deleted == nil { viewing = nil; editing = i } }
+    func stopEditing() { takeDrafts(); editing = nil; Task { await save() } }
     /// Back to how it was before "Edit". Files that were put in or taken out since stay as they are now.
     func takeBack() {
         guard let e = editing else { return }
+        (newCodes, newLabel) = ("", "")
         change(e.id) { let f = $0.files; $0 = e; $0.files = f }
         editing = nil
         say("Changes taken back")
@@ -329,9 +386,10 @@ final class Flag: @unchecked Sendable {
     /// A copy that is no longer protected. The user has agreed to that.
     func export(_ file: ID, of id: ID, to u: URL) async {
         guard let p = item(id)?.files.first(where: { $0.id == file }) else { return }
-        let v = vault, mine = session
+        let v = vault, mine = session, g = leaving
+        g.enter()
         do {
-            try await apart { let d = try v.get(p.content); if mine.isOn { throw Trouble.stopped }; try Disk().write(d, to: u) }
+            try await apart { defer { g.leave() }; let d = try v.get(p.content); if mine.isOn { throw Trouble.stopped }; try Disk().write(d, to: u) }
             if !mine.isOn { say("Exported. That copy is not protected.") }
         } catch { if !mine.isOn { messages.append(Message(text: "“\(p.name)” was not exported. \(error.localizedDescription)")) } }
     }
@@ -395,8 +453,11 @@ final class Flag: @unchecked Sendable {
         say(renew ? "New password and new key. Make a new recovery sheet now." : "Your password is changed.")
         return true
     }
-    func makeSheet() async {
-        if let c = await settled("Making the recovery sheet…", { try $0.newRecovery($1) }) { offersSheet = false; question = .recovery(c) }
+    /// Shows a new code. It counts only when the user has it on paper; until then an earlier sheet stays good.
+    func makeSheet() { offersSheet = false; question = .recovery(RecoveryCode()) }
+    func finishSheet() async {
+        guard case .recovery(let c)? = question else { return }
+        if await settled("Making the recovery sheet…", { try $0.newRecovery($1, code: c) }) != nil { question = nil; say("The recovery sheet works now") }
     }
     var hasSheet: Bool { _ = contents; _ = busy; return vault.hasRecovery }
     var hasTouch: Bool { _ = busy; return vault.hasTouch }
@@ -444,10 +505,10 @@ final class Flag: @unchecked Sendable {
     }
     /// From the start page, the page about damage, or the settings. What was there is set aside whole.
     func restore(from u: URL, _ s: Secret) async {
-        if isOpen { guard await save() else { return }; lock() }
+        if isOpen { takeDrafts(); guard await save() else { return }; lock() }
+        guard keepsUnsaved() else { return }
         let mine = session
         let r = await slowly("Bringing the vault back…") { try $0.restore(from: u, s, stop: { mine.isOn }) }
-        if case .success = r { (unsaved, saveProblem) = (nil, nil) }
         if case .recovery = s { take(r, then: { self.needsPassword = true }) } else { take(r) }
         if case .success = r { say("The vault is back") }
     }

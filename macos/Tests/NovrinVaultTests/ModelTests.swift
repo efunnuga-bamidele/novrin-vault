@@ -112,6 +112,117 @@ private let right = "a lamp in the harbour 9", other = "quiet otters read maps 4
         #expect(try b.disk().items.first?.title == "Zanzibar")
         m.lock()
     }
+    /// Found by the review: the file itself was deleted at the next opening.
+    @Test func aFileOfAnUnsavedChangeSurvivesLocking() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        await m.put([b.file("first.bin", Data([1]))])
+        b.freeze(m, true)
+        await m.put([b.file("late.bin", Data("late".utf8))])
+        #expect(m.contents.items.count == 2)
+        m.lock()
+        #expect(m.unsaved != nil)
+        b.freeze(m, false)
+        await m.open(.password(right))
+        let i = try #require(m.contents.items.first { $0.title == "late" })
+        #expect(try await m.read(i.files[0].content) == Data("late".utf8))
+        await m.save()
+        #expect(try await m.read(i.files[0].content) == Data("late".utf8))
+        m.lock()
+    }
+    @Test func aKeptChangeIsSavedWithoutOpening() async throws {
+        let b = Bench(), m = await b.opened(), u = b.url.appendingPathComponent("copy.novrinvault")
+        defer { b.end() }
+        await m.writeCopy(to: u)
+        await m.save()
+        b.freeze(m, true)
+        await m.put([b.file("late.bin", Data("late".utf8))])
+        m.lock()
+        m.tick(.now + .seconds(20))
+        #expect(m.unsaved != nil && m.saveProblem != nil)
+        // Another vault does not take its place meanwhile
+        await m.restore(from: u, .password(right))
+        #expect(!m.isOpen && m.unsaved != nil && m.openProblem != nil)
+        b.freeze(m, false)
+        m.tick(.now + .seconds(40))
+        #expect(m.unsaved == nil && m.saveProblem == nil)
+        await m.open(.password(right))
+        #expect(m.contents.items.map(\.title) == ["late"] && m.messages.isEmpty)
+        #expect(try await m.read(m.contents.items[0].files[0].content) == Data("late".utf8))
+        m.lock()
+    }
+    @Test(arguments: ["stop", "lock", "quit", "other", "section"]) func halfTypedCodesAreKept(_ how: String) async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        m.new(.codes)
+        (m.newCodes, m.newLabel) = ("7hq2-kd93\nm4tt-0pzx", "Mail")
+        switch how { case "stop": m.stopEditing(); case "lock": m.lock(); case "quit": #expect(m.saveNow()); case "other": m.chosen = nil; default: m.section = .settings }
+        #expect(m.newCodes == "" && m.newLabel == "")
+        #expect(await wait { let i = try? b.disk().items.first; return i?.codes.map(\.text) == ["7hq2-kd93", "m4tt-0pzx"] && i?.labels == ["Mail"] })
+        m.lock()
+    }
+    @Test func anUnfinishedSheetLeavesTheOldOneGood() async {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        m.makeSheet()
+        guard case .recovery(let old)? = m.question else { Issue.record("no sheet"); return }
+        await m.finishSheet()
+        m.makeSheet()
+        guard case .recovery(let new)? = m.question else { Issue.record("no sheet"); return }
+        m.lock()
+        #expect(m.messages.contains { $0.text.contains("does not work") })
+        await m.open(.recovery(new))
+        #expect(!m.isOpen)
+        await m.open(.recovery(old))
+        #expect(m.isOpen)
+        m.lock()
+    }
+    @Test func anUnreadableMainFileIsNoObstacle() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        m.new(.note)
+        await m.save()
+        m.lock()
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: m.vault.mainFile.path)
+        m.lookAgain()
+        await m.open(.password(right))
+        #expect(m.isOpen && m.contents.items.count == 1 && !m.messages.isEmpty)
+        m.change(m.contents.items[0].id) { $0.title = "goes on" }
+        #expect(await m.save())
+        #expect(try b.disk().items.first?.title == "goes on")
+        m.lock()
+        // Both: nothing is written
+        for u in [m.vault.mainFile, m.vault.secondFile] { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: u.path) }
+        m.lookAgain()
+        if case .trouble(.unreadable) = m.phase {} else { Issue.record("\(m.phase)") }
+    }
+    @Test func lockingAlsoClearsAQuestionWithAPassword() async throws {
+        let b = Bench(), m = await b.opened(), old = b.url.appendingPathComponent("old")
+        defer { b.end() }
+        try FileManager.default.copyItem(at: m.vault.secondFile, to: old)
+        #expect(await m.change(password: other, renew: false))
+        m.lock()
+        _ = try FileManager.default.replaceItemAt(m.vault.secondFile, withItemAt: old)
+        await m.open(.password(right))
+        #expect(m.question == .older(.password(right)))
+        m.lock()
+        #expect(m.question == nil)
+        await m.open(.password(other))
+        #expect(m.isOpen)
+        m.lock()
+    }
+    @Test func withoutTheLockOfTheFolderNothingIsWritten() async {
+        let b = Bench(), m = b.model()
+        defer { b.end() }
+        m.refuse(.unreadable("no lock"))
+        await m.create(right)
+        #expect(!m.isOpen && m.phase == .trouble(.unreadable("no lock")))
+        #expect(!FileManager.default.fileExists(atPath: m.vault.folder.path))
+        m.lookAgain()
+        await m.create(right)
+        #expect(m.isOpen)
+        m.lock()
+    }
     @Test func itSavesByItself() async throws {
         let b = Bench(), m = await b.opened()
         defer { b.end() }
@@ -212,8 +323,11 @@ private let right = "a lamp in the harbour 9", other = "quiet otters read maps 4
     @Test func theSheetOpensAndAsksForAPassword() async throws {
         let b = Bench(), m = await b.opened()
         defer { b.end() }
-        await m.makeSheet()
+        m.makeSheet()
         guard case .recovery(let c)? = m.question else { Issue.record("no sheet"); return }
+        #expect(!m.hasSheet)
+        await m.finishSheet()
+        #expect(m.question == nil)
         #expect(m.hasSheet)
         m.lock()
         #expect(m.phase == .locked(hasRecovery: true, hasTouch: false))

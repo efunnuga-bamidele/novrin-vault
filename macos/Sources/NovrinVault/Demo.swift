@@ -104,7 +104,7 @@ struct PretendFingers: Fingers {
             case "deleted": m.section = .deleted
             case "settings": m.section = .settings
             case "export": m.chosen = find("Flat").id; m.question = .export(item: find("Flat").id, file: find("Flat").files[0].id)
-            case "sheet": m.section = .settings; await m.makeSheet()
+            case "sheet": m.section = .settings; m.makeSheet()
             case "password": m.section = .settings; m.question = .password(.change)
             case "paper":
                 let v = SheetPaper(RecoveryCode(), m.today), r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!

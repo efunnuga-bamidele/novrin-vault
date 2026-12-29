@@ -44,6 +44,8 @@ public final class Vault: @unchecked Sendable {
     private var known: SHA256.Digest?
     /// Objects that no saved index names yet.
     private var fresh = Set<ID>()
+    /// Objects that a change names which was sealed and not saved yet. They outlive locking.
+    private var held = Set<ID>()
     /// While a safe copy is being made, no object is deleted.
     private var copying = 0
     private var lockFile: Int32 = -1
@@ -76,10 +78,10 @@ public final class Vault: @unchecked Sendable {
 
     // MARK: Looking
 
-    private enum Found { case missing, damaged, good(MainFile) }
+    private enum Found { case missing, damaged, unreadable(Trouble), good(MainFile) }
     private func find(_ url: URL) throws -> Found {
         let d: Data?
-        do { d = try Disk.read(url, most: MainFile.most) } catch Trouble.tooLarge { return .damaged }
+        do { d = try Disk.read(url, most: MainFile.most) } catch Trouble.tooLarge { return .damaged } catch let t as Trouble { return .unreadable(t) }
         guard let d else { return .missing }
         do { return .good(try MainFile(d)) } catch Trouble.newer { throw Trouble.newer } catch { return .damaged }
     }
@@ -96,6 +98,7 @@ public final class Vault: @unchecked Sendable {
                 let both = [try find(mainFile), try find(secondFile)]
                 let good = both.compactMap { if case .good(let m) = $0 { m } else { nil } }
                 if let m = good.max(by: { $0.revision < $1.revision }) { return .locked(hasRecovery: m.has(.recovery), hasTouch: FileManager.default.fileExists(atPath: touchURL.path)) }
+                for case .unreadable(let t) in both { return .trouble(t) }
                 if both.contains(where: { if case .damaged = $0 { true } else { false } }) { return .trouble(.damaged) }
                 return names(objectFolder).contains(where: Self.isObject) || !aside.isEmpty ? .trouble(.missing) : .fresh
             } catch let t as Trouble { return .trouble(t) } catch { return .trouble(.unreadable(error.localizedDescription)) }
@@ -112,7 +115,7 @@ public final class Vault: @unchecked Sendable {
             for f in [main, second] { if case .good(let m) = f { good.append(m) } }
             // The newest counts, the main file if they are equal
             if good.count == 2, good[1].revision > good[0].revision { good.swapAt(0, 1) }
-            guard let first = good.first else { if case (.missing, .missing) = (main, second) { throw Trouble.missing }; throw Trouble.damaged }
+            guard let first = good.first else { if case (.missing, .missing) = (main, second) { throw Trouble.missing }; for case .unreadable(let t) in [main, second] { throw t }; throw Trouble.damaged }
             var notes: [Note] = [], used = first, key: SymmetricKey, contents: Contents
             do {
                 key = try first.vaultKey(secret)
@@ -131,7 +134,7 @@ public final class Vault: @unchecked Sendable {
             // Put both files in order. What is not simply an older state of the same vault is set aside, never written over
             func isOlder(_ f: Found) -> Bool { if case .good(let m) = f { m.id == used.id && m.revision < used.revision } else { false } }
             func isUsed(_ f: Found) -> Bool { if case .good(let m) = f { m.bytes == used.bytes } else { false } }
-            for f in [main, second] { switch f { case .missing: notes.append(.missingCopy); case .damaged: notes.append(.damagedCopy); case .good: break } }
+            for f in [main, second] { switch f { case .missing: notes.append(.missingCopy); case .damaged, .unreadable: notes.append(.damagedCopy); case .good: break } }
             if isOlder(main) { notes.append(.oldMain) }
             known = nil
             if case .good(let m) = main, isUsed(main) || isOlder(main) { known = SHA256.hash(data: m.bytes) }
@@ -170,7 +173,7 @@ public final class Vault: @unchecked Sendable {
     /// True when the file there was not the known one and was set aside.
     private func writeMain(_ m: MainFile) throws -> Bool {
         var isStrange = false
-        do { if let d = try Disk.read(mainFile, most: MainFile.most) { isStrange = SHA256.hash(data: d) != known } } catch Trouble.tooLarge { isStrange = true }
+        do { if let d = try Disk.read(mainFile, most: MainFile.most) { isStrange = SHA256.hash(data: d) != known } } catch { isStrange = true }
         if isStrange { try disk.move(mainFile, to: free("main set aside", ".nvault", in: folder)) }
         try disk.write(m.bytes, to: mainFile)
         known = SHA256.hash(data: m.bytes)
@@ -189,7 +192,7 @@ public final class Vault: @unchecked Sendable {
     private func clean(_ c: Contents, atStart: Bool = false) throws {
         guard copying == 0, aside.isEmpty else { return }
         let used = Set(c.objects.map(\.id))
-        for n in names(objectFolder) where Self.isObject(n) && !used.contains(String(n.dropLast(4))) && !fresh.contains(String(n.dropLast(4))) { try disk.remove(objectFolder.appendingPathComponent(n)) }
+        for n in names(objectFolder) where Self.isObject(n) && !used.contains(String(n.dropLast(4))) && !fresh.contains(String(n.dropLast(4))) && !held.contains(String(n.dropLast(4))) { try disk.remove(objectFolder.appendingPathComponent(n)) }
         guard atStart else { return }
         for f in [folder, objectFolder] { for n in names(f) where n.hasPrefix(".new-") { try disk.remove(f.appendingPathComponent(n)) } }
     }
@@ -200,6 +203,7 @@ public final class Vault: @unchecked Sendable {
         if try writeMain(m) { notes.append(.changedElsewhere) }
         opened = Open(main: m, key: key)
         fresh.subtract(c.objects.map(\.id))
+        held = []
         do { try writeSecond(m); try clean(c) } catch { notes.append(.secondFailed(error.localizedDescription)) }
         return notes
     }
@@ -214,7 +218,21 @@ public final class Vault: @unchecked Sendable {
     public func sealed(_ c: Contents) throws -> Data {
         try turn.withLock {
             guard let o = opened else { throw Trouble.notOpen }
-            return try MainFile.make(c, id: o.main.id, revision: o.main.revision + 1, slots: o.main.slots, vaultKey: o.key).bytes
+            let d = try MainFile.make(c, id: o.main.id, revision: o.main.revision + 1, slots: o.main.slots, vaultKey: o.key).bytes
+            held = Set(c.objects.map(\.id))
+            return d
+        }
+    }
+    /// Saves such a change without opening the vault. It must be the very next state of the vault on the disk.
+    public func save(sealed d: Data) throws {
+        try turn.withLock {
+            let m = try MainFile(d)
+            guard opened == nil, case .good(let old) = try find(mainFile), old.id == m.id, old.revision + 1 == m.revision, old.slots == m.slots else { throw Trouble.damaged }
+            known = SHA256.hash(data: old.bytes)
+            _ = try writeMain(m)
+            held = []
+            // If this fails, the next opening does it
+            try? writeSecond(m)
         }
     }
     /// Nil when the vault on the disk is not the one that it was made from.
@@ -261,10 +279,9 @@ public final class Vault: @unchecked Sendable {
         }
     }
     /// Slow. The code is valid when this returns, and an older one no longer.
-    public func newRecovery(_ c: Contents) throws -> (RecoveryCode, [Note]) {
+    public func newRecovery(_ c: Contents, code: RecoveryCode = RecoveryCode()) throws -> (RecoveryCode, [Note]) {
         try turn.withLock {
             guard let o = opened else { throw Trouble.notOpen }
-            let code = RecoveryCode()
             let slot = try Slot.make(.recovery, secret: Data(code.secret.utf8), rounds: rounds, vaultKey: o.key, start: o.main.start)
             return (code, try write(c, o.main.slots.filter { $0.kind == .password } + [slot], o.key))
         }

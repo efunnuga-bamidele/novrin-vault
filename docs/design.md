@@ -21,7 +21,7 @@ It does **not** protect against:
 - **Loss.** Whoever can write to the disk can delete the vault. Safe copies help.
 - **Traces in memory.** Swift cannot promise to wipe every copy of a text or key. Keys are dropped on locking, the program writes no memory dumps, and macOS encrypts its swap file. A Mac put to sleep should have FileVault on.
 
-Somebody who has the files can see: that it is a Novrin vault, how many files are in it, their rough sizes (rounded up to 64 KB), when they were written, how many times the vault was saved, whether there is a recovery sheet and whether Touch ID is on. With reminders on, macOS itself keeps the *days* of reminders, with a text that names nothing.
+Somebody who has the files can see: that it is a Novrin vault, how many files are in it, their rough sizes (rounded up to 64 KB), when they were written, how many times the vault was saved, whether there is a recovery sheet and whether Touch ID is on. macOS may also remember the folder last used in its open and save panels. With reminders on, macOS itself keeps the *days* of reminders, with a text that names nothing.
 
 ## 2. Files
 
@@ -134,7 +134,7 @@ Every version of the main file and the safe copy starts with its magic and versi
 
 - **Password**: at least 10 characters, and not a well-known or very uniform one. The app can suggest a random one that can be spoken: five groups of five letters, 80 random bits.
 - **Rounds**: 2,000,000 of PBKDF2-HMAC-SHA512 for a new slot, about 0.8 s on an M1 Max. The number is stored, so later versions can use more. Apple offers no memory-hard function (Argon2, scrypt), so a good password matters more here. An upper limit stops a strange file from keeping the Mac busy for hours.
-- **Recovery code**: 160 random bits as 32 letters from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 5 bits each, then 4 letters that find typing mistakes: the first 20 bits of the SHA-256 of the 32 letters (as ASCII capitals), in the same alphabet, highest bits first. Shown in nine groups of four. Reading takes small letters and ignores all white space and dashes; it reads `O` as `0`, `I` and `L` as `1`. It is shown once and never stored; a new sheet replaces the old one.
+- **Recovery code**: 160 random bits as 32 letters from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 5 bits each, then 4 letters that find typing mistakes: the first 20 bits of the SHA-256 of the 32 letters (as ASCII capitals), in the same alphabet, highest bits first. Shown in nine groups of four. Reading takes small letters and ignores all white space and dashes; it reads `O` as `0`, `I` and `L` as `1`. It is shown once and never stored. It is written into the vault only when the user says that it is on paper; until then an earlier sheet stays good.
 - **Changing the password** writes a new password slot with a new salt. The vault key, and so the recovery sheet, stay. If somebody may know the old password, "Also make a new key" makes a new vault key: then the recovery sheet and Touch ID end and must be made again. Whoever already had the files *and* the old password can still read what was in them then.
 - **Touch ID** (off at first): the vault key, encrypted with HPKE (RFC 9180; P-256, HKDF-SHA256, AES-256-GCM; info `novrin-vault 1 touch`, AAD = vault id) for a key that lives in the Secure Enclave of this Mac. It can be used only with a finger that was registered when it was switched on. `touch.json` holds the wrapped key; it is useless on another Mac and never part of a safe copy. No Keychain is used.
 - Making a new recovery sheet, changing the password and switching on Touch ID ask for the password again.
@@ -157,7 +157,7 @@ Stopping anywhere leaves either the old or the new state, whole. Leftovers are r
 | Found | What happens |
 |---|---|
 | both good, `second` older or equal | normal; `second` is written again if older |
-| one damaged or missing | the other is used, the damaged one is set aside, and the app says so |
+| one damaged, missing or not readable | the other is used, the damaged one is set aside, and the app says so |
 | `main` older than `second` | the newer one is used, and the app says so |
 | the password fits only the older file | the app says so and asks before going on with it; the newer one is set aside |
 | both damaged | nothing is written; the app shows how to bring back a safe copy |
@@ -176,7 +176,7 @@ A new vault, and one brought back, is built in a folder of its own, opened and c
 
 ## 5. In the app
 
-- It locks after the chosen time without a key or click (5 minutes), when the Mac sleeps, the screen locks or the screen saver starts, when another user comes to the front, and with ⌘L. Changes are saved first. If that fails they stay encrypted in the memory and are written after the next opening.
+- It locks after the chosen time without a key or click (5 minutes), when the Mac sleeps, the screen locks or the screen saver starts, when another user comes to the front, and with ⌘L. Changes are saved first. If that fails they stay encrypted in the memory, with their files on the disk, and the app tries again until they are saved. No other vault takes the place of this one before that.
 - Private fields and codes are covered until clicked, and again when another item is shown.
 - The window asks macOS to keep it out of screenshots and screen sharing. Newer capture methods can ignore that, and a camera always can. The app says so.
 - Copying marks the text as private for clipboard managers, keeps it off other devices, and clears the clipboard after 30 seconds, only if nothing else was copied since. This cannot be promised after a crash.
@@ -185,7 +185,8 @@ A new vault, and one brought back, is built in a folder of its own, opened and c
 - Text in PDFs and pictures is read on this Mac for the search and stored encrypted.
 - Reminders are off at first. They say only that something runs out soon.
 - No network, no log, no list of recent files.
-- Exporting asks first and says that the copy is not protected.
+- Exporting asks first and says that the copy is not protected. If the app or the Mac breaks down in the middle, a hidden half file `.new-…` can stay in the chosen folder.
+- If the folder cannot be locked against a second running app, nothing is opened or written.
 
 ## 6. Limits
 

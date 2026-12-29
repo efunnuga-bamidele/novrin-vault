@@ -18,8 +18,8 @@ struct RootView: View {
                     Backdrop(.blue)
                     top {
                         switch model.phase {
-                        case .fresh: FreshPage(model: model, files: files)
-                        case .locked(let r, let t): LockPage(model: model, files: files, hasRecovery: r, hasTouch: t)
+                        case .fresh: FreshPage(model: model, files: files).id(model.locks)
+                        case .locked(let r, let t): LockPage(model: model, files: files, hasRecovery: r, hasTouch: t).id(model.locks)
                         case .trouble(let t): TroublePage(model: model, files: files, trouble: t)
                         case .open: if model.needsPassword { NeedPasswordPage(model: model) } else { OfferSheetPage(model: model) }
                         }
@@ -89,19 +89,20 @@ private struct QuestionView: View {
             NewPassword(model: model, button: "Make the Vault", needsYes: true) { p in Task { await model.create(p, replacing: true) } }
             Button("Cancel", action: close).modifier(PaneButton())
             if let b = model.busy { Busy(text: b) }
-        case .older(let p):
-            head("This password fits only an older state")
-            text("The vault has two main files, and they do not belong together: the newer one does not open with this password, the older one does. Perhaps you changed the password; then cancel and use the new one. Or a program put an old file back.\n\nIf you go on, you see the older state. The newer file is kept.")
-            buttons("Open the Older State") { close(); Task { await model.open(.password(p), evenOlder: true) } }
+        case .older(let o):
+            let what = if case .password = o { "password" } else { "recovery code" }
+            head("This \(what) fits only an older state")
+            text("The vault has two main files, and they do not belong together: the newer one does not open with this \(what), the older one does. Perhaps you changed it; then cancel and use the new one. Or a program put an old file back.\n\nIf you go on, you see the older state. The newer file is kept.")
+            buttons("Open the Older State") { close(); Task { await model.open(o.secret, evenOlder: true) } }
         case .password(let why): isRight ? AnyView(change) : AnyView(ask(why))
         case .recovery(let c):
             head("Your recovery sheet")
-            text("This code opens the vault without the password. It is shown only now. Print it or write it down, and keep it away from this Mac.")
+            text("This code opens the vault without the password. It is shown only now. Print it or write it down, and keep it away from this Mac. It works as soon as you press Done; until then an earlier sheet stays good.")
             Text(verbatim: { let g = c.text.split(separator: "-"); return stride(from: 0, to: 9, by: 3).map { g[$0..<$0 + 3].joined(separator: " – ") }.joined(separator: "\n") }()).font(.system(size: 21, weight: .medium, design: .monospaced)).lineSpacing(6).frame(maxWidth: .infinity).padding(.vertical, 8).accessibilityLabel("Recovery code: \(c.text)")
             Button("Print…") { files.printSheet(c) }.modifier(PaneButton())
             Note("macOS keeps a printed page on the disk for a while. A printer in an office may keep it too. If that worries you, write the code down by hand.")
             Toggle("I have the code on paper", isOn: $hasIt).toggleStyle(.checkbox)
-            Button("Done", action: close).buttonStyle(MainButton()).disabled(!hasIt)
+            buttons("Done", isReady: hasIt) { Task { await model.finishSheet() } }
         case .restore(let u):
             head("Bring back “\(u.lastPathComponent)”")
             text(model.phase == .fresh ? "It opens with the password from the day it was made." : "It opens with the password from the day it was made, and takes the place of the vault that is here now. That one is kept beside it.")
@@ -120,7 +121,7 @@ private struct QuestionView: View {
             Task {
                 problem = await model.problem(with: p)
                 guard problem == nil, model.isOpen else { return }
-                switch why { case .change: isRight = true; case .sheet: close(); await model.makeSheet(); case .touch: close(); await model.setTouch(true) }
+                switch why { case .change: isRight = true; case .sheet: model.makeSheet(); case .touch: close(); await model.setTouch(true) }
             }
         }
         head("Your password, please")

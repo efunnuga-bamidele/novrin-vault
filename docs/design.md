@@ -128,7 +128,7 @@ The objects are exactly those that the index names, each once, sorted by id. A r
 
 ### 2.6 Versions
 
-A reader refuses a version that it does not know and writes nothing. Any change of what is stored, also one more key in the index, gets a new number.
+Every version of the main file and the safe copy starts with its magic and version and ends with the SHA-256, so a newer file can be told from a damaged one. A reader refuses a version that it does not know and writes nothing. Any change of what is stored, also one more key in the index, gets a new number.
 
 ## 3. Secrets
 

@@ -167,7 +167,7 @@ final class Flag: @unchecked Sendable {
             clockChanged()
             if let u = unsaved {
                 unsaved = nil
-                if let c = vault.unsealed(u) { contents = c; changes += 1; soon() } else { 
+                if let c = vault.unsealed(u) { contents = c; changes += 1; soon() } else {
                     let isKept = (try? vault.setAside(sealed: u)) != nil
                     messages.append(Message(text: "A change could not be saved before the vault locked, and the vault is not the same any more. " + (isKept ? "The change is kept, encrypted, in the vault's folder." : "The change is lost.")))
                  }
@@ -210,7 +210,7 @@ final class Flag: @unchecked Sendable {
     /// Every few seconds.
     func tick(_ now: ContinuousClock.Instant = .now) {
         // Long work holds locking off, but only while it goes on: a server may never answer
-        if arriving != seen.0 || progress != seen.1 { seen = (arriving, progress); used() }
+        if arriving != seen.0 || progress != seen.1 { seen = (arriving, progress); lastKey = now }
         if !isOpen, unsaved != nil, busy == nil, lastTry.duration(to: now) >= .seconds(10) { lastTry = now; saveUnsaved() }
         if isOpen, lastKey.duration(to: now) >= .seconds(settings.lockAfter * 60) { lock() }
     }

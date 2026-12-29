@@ -15,7 +15,7 @@ public final class Vault: @unchecked Sendable {
         case notRepaired(String), secondFailed(String), lacking(Int)
         public var text: String {
             switch self {
-            case .damagedCopy: "One of the two main files of the vault was damaged or changed. The other one was right and is used. The damaged one is kept in the vault's folder."
+            case .damagedCopy: "One of the two main files of the vault was damaged, changed or could not be read. The other one was right and is used. It is usually the same, but can be older: look whether your last changes are there. The damaged one is kept in the vault's folder."
             case .missingCopy: "One of the two main files of the vault was missing. The other one was right, and the missing one was made again."
             case .oldMain: "The main file of the vault was older than its second copy. Somebody or a program may have put an old file back. The newer one is used."
             case .usedOlder: "You are now using the older copy of the vault. The newer one is kept in the vault's folder."
@@ -46,6 +46,8 @@ public final class Vault: @unchecked Sendable {
     private var fresh = Set<ID>()
     /// Objects that a change names which was sealed and not saved yet. They outlive locking.
     private var held = Set<ID>()
+    /// The state of the vault that such a change was made from.
+    private var base: SHA256.Digest?
     /// While a safe copy is being made, no object is deleted.
     private var copying = 0
     private var lockFile: Int32 = -1
@@ -219,7 +221,7 @@ public final class Vault: @unchecked Sendable {
         try turn.withLock {
             guard let o = opened else { throw Trouble.notOpen }
             let d = try MainFile.make(c, id: o.main.id, revision: o.main.revision + 1, slots: o.main.slots, vaultKey: o.key).bytes
-            held = Set(c.objects.map(\.id))
+            (held, base) = (Set(c.objects.map(\.id)), SHA256.hash(data: o.main.bytes))
             return d
         }
     }
@@ -227,7 +229,7 @@ public final class Vault: @unchecked Sendable {
     public func save(sealed d: Data) throws {
         try turn.withLock {
             let m = try MainFile(d)
-            guard opened == nil, case .good(let old) = try find(mainFile), old.id == m.id, old.revision + 1 == m.revision, old.slots == m.slots else { throw Trouble.damaged }
+            guard opened == nil, case .good(let old) = try find(mainFile), SHA256.hash(data: old.bytes) == base else { throw Trouble.damaged }
             known = SHA256.hash(data: old.bytes)
             _ = try writeMain(m)
             held = []
@@ -238,10 +240,13 @@ public final class Vault: @unchecked Sendable {
     /// Nil when the vault on the disk is not the one that it was made from.
     public func unsealed(_ d: Data) -> Contents? {
         turn.withLock {
-            guard let o = opened, let m = try? MainFile(d), m.id == o.main.id, m.revision == o.main.revision + 1 else { return nil }
+            guard let o = opened, let m = try? MainFile(d), SHA256.hash(data: o.main.bytes) == base else { return nil }
             return try? m.contents(o.key)
         }
     }
+
+    /// For a sealed change that does not fit any more: a file of its own, which opens like any main file.
+    public func setAside(sealed d: Data) throws { try turn.withLock { try disk.write(d, to: free("change set aside", ".nvault", in: folder)) } }
 
     // MARK: Files in the vault
 

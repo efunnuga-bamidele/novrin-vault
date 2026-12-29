@@ -176,7 +176,7 @@ A new vault, and one brought back, is built in a folder of its own, opened and c
 
 ## 5. In the app
 
-- It locks after the chosen time without a key or click (5 minutes), when the Mac sleeps, the screen locks or the screen saver starts, when another user comes to the front, and with ⌘L. Changes are saved first. If that fails they stay encrypted in the memory, with their files on the disk, and the app tries again until they are saved. No other vault takes the place of this one before that.
+- It locks after the chosen time without a key or click (5 minutes; files that are coming in and safe copies count as use, as long as they go on), when the Mac sleeps, the screen locks or the screen saver starts, when another user comes to the front, and with ⌘L. Changes are saved first. If that fails they stay encrypted in the memory, with their files on the disk, and the app tries again until they are saved. No other vault takes the place of this one before that. If the vault was changed by something else meanwhile, the change is put beside it as a file of its own.
 - Private fields and codes are covered until clicked, and again when another item is shown.
 - The window asks macOS to keep it out of screenshots and screen sharing. Newer capture methods can ignore that, and a camera always can. The app says so.
 - Copying marks the text as private for clipboard managers, keeps it off other devices, and clears the clipboard after 30 seconds, only if nothing else was copied since. This cannot be promised after a crash.

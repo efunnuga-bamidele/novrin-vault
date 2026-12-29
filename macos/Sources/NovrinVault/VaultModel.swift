@@ -63,6 +63,8 @@ final class Flag: @unchecked Sendable {
     /// Files being put in.
     private(set) var arriving = 0
     var isLight = false
+    /// Things in one vault. Only the tests use fewer.
+    @ObservationIgnored var most = Limits.items
     /// Counts up whenever something locks, so that half-typed secrets go too.
     private(set) var locks = 0
     /// Typed in an open form, but not yet part of the item.
@@ -85,6 +87,7 @@ final class Flag: @unchecked Sendable {
     @ObservationIgnored private var lastTry = ContinuousClock.now
     /// Exports that are being written. Quitting waits for them, so that no half one stays behind.
     @ObservationIgnored let leaving = DispatchGroup()
+    @ObservationIgnored private var seen: (Int, Double?) = (0, nil)
     @ObservationIgnored private var planned: [Day]?
     @ObservationIgnored private var isReading = false
     /// Closes panels of macOS that would stay over a locked vault.
@@ -164,7 +167,10 @@ final class Flag: @unchecked Sendable {
             clockChanged()
             if let u = unsaved {
                 unsaved = nil
-                if let c = vault.unsealed(u) { contents = c; changes += 1; soon() } else { messages.append(Message(text: "A change that could not be saved before the vault locked does not fit any more and is lost.")) }
+                if let c = vault.unsealed(u) { contents = c; changes += 1; soon() } else { 
+                    let isKept = (try? vault.setAside(sealed: u)) != nil
+                    messages.append(Message(text: "A change could not be saved before the vault locked, and the vault is not the same any more. " + (isKept ? "The change is kept, encrypted, in the vault's folder." : "The change is lost.")))
+                 }
             }
             then()
             remind()
@@ -177,14 +183,20 @@ final class Flag: @unchecked Sendable {
         if !isOpen { question = nil }
         guard isOpen || busy != nil else { return }
         var isLost = false
-        let sheet = if case .recovery = question { true } else { false }
+        let what = busy
+        // Waits for a sheet or a password that is just being written
         if isOpen, !saveNow() { unsaved = try? vault.sealed(contents); isLost = unsaved == nil }
         session.set()
         session = Flag()
         waiting?.cancel()
         if arriving > 0 { messages = [Message(text: "The vault locked while files were being put in. Look whether all of them are there.")] } else { messages = [] }
         if progress != nil { messages.append(Message(text: "The vault locked before the safe copy or the check was finished.")) }
-        if sheet { messages.append(Message(text: "The vault locked before the new recovery sheet was finished. The code on it does not work. Throw that sheet away. An earlier sheet still works.")) }
+        if case .recovery(let c) = question {
+            // Only what the vault itself says counts. It is slow, and only needed when the sheet was being written
+            let works = what != nil && (try? vault.check(.recovery(c))) == true
+            messages.append(Message(text: works ? "The new recovery sheet works. Keep it. An earlier one does not work any more." : "The vault locked before the new recovery sheet was finished. The code on it does not work. Throw that sheet away. An earlier sheet still works."))
+        }
+        if what == Self.changing { messages.append(Message(text: "The vault locked while the password was being changed. Try the new password first, then the old one.")) }
         if isLost { messages.append(Message(text: "Your last changes could not be saved, and could not be kept either. They are lost. The vault is as it was before them.")) }
         onLock()
         vault.lock()
@@ -197,24 +209,29 @@ final class Flag: @unchecked Sendable {
     func used() { lastKey = .now }
     /// Every few seconds.
     func tick(_ now: ContinuousClock.Instant = .now) {
-        if progress != nil || arriving > 0 { used() }
+        // Long work holds locking off, but only while it goes on: a server may never answer
+        if arriving != seen.0 || progress != seen.1 { seen = (arriving, progress); used() }
         if !isOpen, unsaved != nil, busy == nil, lastTry.duration(to: now) >= .seconds(10) { lastTry = now; saveUnsaved() }
         if isOpen, lastKey.duration(to: now) >= .seconds(settings.lockAfter * 60) { lock() }
     }
+    #if DEBUG
+    func pretend(arriving n: Int) { arriving = n }
+    #endif
     func clockChanged() { today = world.today }
 
     // MARK: Changing and saving
 
-    func edit(_ body: (inout Contents) -> Void) {
-        guard isOpen else { return }
+    @discardableResult func edit(_ body: (inout Contents) -> Void) -> Bool {
+        guard isOpen else { return false }
         // On a copy: the body may look at the model itself
         var c = contents
         body(&c)
-        guard c != contents else { return }
-        if c.items.count > Limits.items, c.items.count > contents.items.count { messages.append(Message(text: "The vault is full. It holds up to \(Limits.items) things.")); return }
+        guard c != contents else { return true }
+        if c.items.count > most, c.items.count > contents.items.count { messages.append(Message(text: "The vault is full. It holds up to \(most) things.")); return false }
         contents = c
         changes += 1
         soon()
+        return true
     }
     func change(_ id: ID, _ body: (inout Item) -> Void) {
         hays[id] = nil
@@ -306,7 +323,7 @@ final class Flag: @unchecked Sendable {
         var i = Item(k, now: world.now())
         if section == .favourites { i.isFavourite = true } else if section != .all { section = .all }
         (query, kind, label) = ("", nil, nil)
-        edit { $0.items.append(i) }
+        guard edit({ $0.items.append(i) }) else { return }
         chosen = i.id
         startEditing()
     }
@@ -363,7 +380,7 @@ final class Flag: @unchecked Sendable {
                 if let t = target, item(t) != nil { change(t) { $0.files.append(p) }; last = t } else {
                     var i = Item(.document, title: u.deletingPathExtension().lastPathComponent, now: world.now())
                     i.files = [p]
-                    edit { $0.items.append(i) }
+                    guard edit({ $0.items.append(i) }) else { arriving -= 1; continue }
                     last = i.id
                 }
                 good.append(u)
@@ -438,6 +455,7 @@ final class Flag: @unchecked Sendable {
         guard let r = await slowly("Checking…", { try $0.check(.password(password)) }) else { return "The vault is locked." }
         switch r { case .success(true): return nil; case .success(false): return "That is not your password."; case .failure(let e): return e.localizedDescription }
     }
+    private static let changing = "Changing the password…"
     private func settled<T: Sendable>(_ what: String, _ body: @escaping @Sendable (Vault, Contents) throws -> (T, [Vault.Note])) async -> T? {
         guard await save() else { return nil }
         let c = contents
@@ -448,7 +466,7 @@ final class Flag: @unchecked Sendable {
         }
     }
     @discardableResult func change(password: String, renew: Bool) async -> Bool {
-        guard Password.problem(password) == nil, await settled("Changing the password…", { (true, try $0.change(password: password, renew: renew, $1)) }) != nil else { return false }
+        guard Password.problem(password) == nil, await settled(Self.changing, { (true, try $0.change(password: password, renew: renew, $1)) }) != nil else { return false }
         needsPassword = false
         say(renew ? "New password and new key. Make a new recovery sheet now." : "Your password is changed.")
         return true

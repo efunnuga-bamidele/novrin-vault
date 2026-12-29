@@ -59,7 +59,7 @@ private struct QuestionView: View {
         ZStack {
             Color.black.opacity(0.45).ignoresSafeArea().contentShape(.rect).accessibilityHidden(true)
             ScrollView {
-                Pane { content }.frame(width: 480).shadow(color: .black.opacity(0.5), radius: 30, y: 12).padding(.vertical, 40).frame(maxWidth: .infinity)
+                Pane { content }.frame(width: 480).compositingGroup().shadow(color: .black.opacity(0.5), radius: 30, y: 12).padding(.vertical, 40).frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize).defaultScrollAnchor(.center)
         }

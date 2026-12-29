@@ -177,6 +177,75 @@ private let right = "a lamp in the harbour 9", other = "quiet otters read maps 4
         #expect(m.isOpen)
         m.lock()
     }
+    /// Found by the second review: it told the user to throw the only good sheet away.
+    @Test func lockingWhileTheSheetIsWritten() async {
+        let b = Bench(), m = VaultModel(vault: Vault(home: b.url.appendingPathComponent("home"), rounds: 600_000), world: b.world)
+        defer { b.end() }
+        await m.create(right)
+        m.makeSheet()
+        guard case .recovery(let c)? = m.question else { Issue.record("no sheet"); return }
+        let t = Task { await m.finishSheet() }
+        #expect(await wait { m.busy != nil })
+        m.lock()
+        await t.value
+        let saysGood = m.messages.contains { $0.text.contains("sheet works") }, saysBad = m.messages.contains { $0.text.contains("does not work.") }
+        await m.open(.recovery(c))
+        #expect(m.isOpen && saysGood && !saysBad)
+        m.lock()
+    }
+    @Test func aFullVaultClaimsNothing() async {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        m.most = 1
+        await m.put([b.file("in.bin", Data([1])), b.file("out.bin", Data([2]))])
+        #expect(m.contents.items.map(\.title) == ["in"] && m.arriving == 0)
+        #expect(m.messages.contains { $0.text.contains("full") } && !m.messages.contains { $0.text.contains("out.bin") || $0.text.contains("2 files") })
+        m.lock()
+    }
+    /// Somebody puts in another state of the vault while a change waits.
+    @Test(arguments: [false, true]) func aKeptChangeNeverGoesOverAStranger(_ opens: Bool) async throws {
+        let b = Bench(), m = await b.opened(), f = b.url.appendingPathComponent("twin")
+        defer { b.end() }
+        try FileManager.default.copyItem(at: m.vault.home, to: f)
+        let twin = b.model("twin")
+        m.new(.note); m.change(m.chosen!) { $0.title = "first" }
+        #expect(await m.save())
+        await twin.open(.password(right))
+        twin.new(.note); twin.change(twin.chosen!) { $0.title = "stranger" }
+        #expect(await twin.save())
+        twin.lock()
+        b.freeze(m, true)
+        await m.put([b.file("mine.bin", Data("mine".utf8))])
+        m.lock()
+        b.freeze(m, false)
+        for (a, c) in [(twin.vault.mainFile, m.vault.mainFile), (twin.vault.secondFile, m.vault.secondFile)] { try Data(contentsOf: a).write(to: c) }
+        let bytes = try Data(contentsOf: m.vault.mainFile)
+        m.tick(.now + .seconds(20))
+        #expect(try Data(contentsOf: m.vault.mainFile) == bytes && m.unsaved != nil)
+        guard opens else { return }
+        await m.open(.password(right))
+        #expect(m.contents.items.map(\.title) == ["stranger"] && m.unsaved == nil && m.messages.contains { $0.text.contains("kept, encrypted") })
+        await m.save()
+        m.lock()
+        // The kept file opens in place of the main files, with what was put in
+        let names = try FileManager.default.contentsOfDirectory(atPath: m.vault.folder.path), kept = try #require(names.first { $0.hasPrefix("change set aside") })
+        for u in [m.vault.mainFile, m.vault.secondFile] { try FileManager.default.removeItem(at: u) }
+        try FileManager.default.copyItem(at: m.vault.folder.appendingPathComponent(kept), to: m.vault.mainFile)
+        await m.open(.password(right))
+        let i = try #require(m.contents.items.first { $0.title == "mine" })
+        #expect(try await m.read(i.files[0].content) == Data("mine".utf8))
+        m.lock()
+    }
+    @Test func workThatHangsDoesNotKeepItOpen() async {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        m.pretend(arriving: 1)
+        m.tick()
+        m.tick(.now + .seconds(299))
+        #expect(m.isOpen)
+        m.tick(.now + .seconds(301))
+        #expect(!m.isOpen)
+    }
     @Test func anUnreadableMainFileIsNoObstacle() async throws {
         let b = Bench(), m = await b.opened()
         defer { b.end() }
